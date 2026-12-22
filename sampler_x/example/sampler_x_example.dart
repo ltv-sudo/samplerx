@@ -1,0 +1,116 @@
+// A complete, self-contained tour of sampler_x using synthesized samples
+// (no files needed). Run with: dart run example/sampler_x_example.dart
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:sampler_x/sampler_x.dart';
+
+/// Synthesizes a decaying tone (stand-in for a recorded sample).
+AudioBuffer tone(double hz, {double seconds = 2, int sampleRate = 44100}) {
+  final n = (seconds * sampleRate).round();
+  final data = Float32List(n);
+  for (var i = 0; i < n; i++) {
+    final t = i / sampleRate;
+    data[i] = 0.6 * math.exp(-1.5 * t) * math.sin(2 * math.pi * hz * t);
+  }
+  return AudioBuffer.mono(data, sampleRate: sampleRate);
+}
+
+/// Synthesizes a noise burst "drum hit".
+AudioBuffer hit({double decay = 30, int seed = 1}) {
+  final rnd = math.Random(seed);
+  const sr = 44100;
+  final data = Float32List(sr ~/ 2);
+  for (var i = 0; i < data.length; i++) {
+    data[i] = (rnd.nextDouble() * 2 - 1) * math.exp(-decay * i / sr);
+  }
+  return AudioBuffer.mono(data, sampleRate: sr);
+}
+
+void main() {
+  // 1. Prepare samples: fades + loudness normalization.
+  Sample prep(AudioBuffer b, {required int root}) {
+    var x = AudioProcessor.fadeIn(b, 0.002);
+    x = AudioProcessor.fadeOut(x, 0.05);
+    x = AudioProcessor.normalize(x,
+        mode: NormalizationMode.lufs, targetDb: -18, peakCeilingDb: -1);
+    return Sample(x, rootNote: root);
+  }
+
+  // 2. A pitched instrument from three roots, pitch-shifted over C2..C6.
+  final keys = Instrument(
+    name: 'Keys',
+    zones: KeyMapper.spread({
+      NoteNames.parse('C3'): [prep(tone(130.81), root: 48)],
+      NoteNames.parse('C4'): [prep(tone(261.63), root: 60)],
+      NoteNames.parse('C5'): [prep(tone(523.25), root: 72)],
+    }, lowNote: 36, highNote: 84),
+    envelope: const Envelope.adsr(attackSeconds: 0.005, releaseSeconds: 0.3),
+  );
+
+  // 3. A drum kit with round robins and a hi-hat choke group.
+  final drums = Instrument(
+    name: 'Drums',
+    envelope: Envelope.none,
+    zones: KeyMapper.drumKit({
+      GmDrums.kick: [
+        Sample(hit(decay: 12, seed: 1)),
+        Sample(hit(decay: 12, seed: 2))
+      ],
+      GmDrums.snare: [
+        Sample(hit(decay: 20, seed: 3)),
+        Sample(hit(decay: 20, seed: 4))
+      ],
+      GmDrums.closedHiHat: [Sample(hit(decay: 80, seed: 5))],
+      GmDrums.openHiHat: [Sample(hit(decay: 8, seed: 6))],
+    }, chokeGroups: {
+      GmDrums.closedHiHat: 1,
+      GmDrums.openHiHat: 1
+    }),
+  );
+
+  // 4. A two-bar sequence with both instruments.
+  final sequence = Sequence(
+    tempoBpm: 110,
+    lengthBeats: 8,
+    tracks: [
+      Track(instrument: drums, events: [
+        ...StepPattern.parse('x...o...x.x.....|x...o...x.....x.',
+            note: GmDrums.kick),
+        ...StepPattern.parse('....x.......x...|....x.......x..o',
+            note: GmDrums.snare),
+        ...StepPattern.parse('x.x.x.x.x.x.x...|x.x.x.x.x.x.x...',
+            note: GmDrums.closedHiHat),
+        ...StepPattern.parse('..............x.|..............x.',
+            note: GmDrums.openHiHat),
+      ]),
+      Track(instrument: keys, gainDb: -3, events: [
+        ...StepPattern.chord([48, 55, 64], startBeat: 0, durationBeats: 3.5),
+        ...StepPattern.chord([45, 52, 60], startBeat: 4, durationBeats: 3.5),
+        ...StepPattern.melody([72, 74, 76, 79, 76, 74, 72, null],
+            stepBeats: 1, velocity: 80),
+      ]),
+    ],
+  );
+
+  // 5. Render a seamless loop at a different tempo, normalized to -14 LUFS.
+  const renderer = SequenceRenderer();
+  final result = renderer.render(
+    sequence,
+    const RenderOptions(
+      tempoBpm: 96,
+      mode: RenderMode.loop,
+      normalizeMode: NormalizationMode.lufs,
+      normalizeTargetDb: -14,
+      peakCeilingDb: -1,
+    ),
+  );
+
+  // 6. Get bytes for just_audio / audioplayers / saving.
+  final wav = result.toWav();
+  print(
+      'Rendered ${result.durationSeconds.toStringAsFixed(2)} s at ${result.tempoBpm} BPM, '
+      '${result.voiceCount} voices, peak ${result.peakDb.toStringAsFixed(1)} dBFS, '
+      '${LoudnessMeter.integratedLufs(result.buffer).toStringAsFixed(1)} LUFS, '
+      'WAV ${wav.length} bytes, loop ${result.loopStartFrame}..${result.loopEndFrame}.');
+}

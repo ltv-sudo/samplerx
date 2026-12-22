@@ -1,0 +1,33 @@
+name: sampler_x
+description: >-
+  Pure-Dart music sampler: WAV/MP3 samples, round robins, velocity layers,
+  pitch-shifting, ADSR, seamless loops, LUFS normalization and
+  multi-instrument sequencing, rendered to WAV.
+version: 0.3.2
+homepage: https://github.com/ltv-sudo/samplerx
+repository: https://github.com/ltv-sudo/samplerx/tree/main/sampler_x
+issue_tracker: https://github.com/ltv-sudo/samplerx/issues
+
+topics:
+  - audio
+  - music
+  - sampler
+  - sequencer
+  - midi
+
+screenshots:
+  - description: The example app's drum pads and marimba keyboard.
+    path: doc/images/demo_play.png
+
+environment:
+  sdk: ^3.5.0
+
+dependencies:
+  web: ^1.1.0
+
+dev_dependencies:
+  lints: ^5.0.0
+  test: ^1.25.0
+
+executables:
+  encode_mp3:

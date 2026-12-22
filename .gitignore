@@ -1,0 +1,8 @@
+# Large user-supplied sample library (kept locally, not tracked)
+/assets/
+.DS_Store
+.claude/
+
+# Dart / Flutter
+.dart_tool/
+build/
