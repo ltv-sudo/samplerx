@@ -27,6 +27,7 @@ and it comes with an [operational guide for AI coding agents](doc/AGENT_GUIDE.md
 | **Sequencing** | Several instruments on tracks, events in beats, rendered at **any tempo**; `StepPattern` builds drum grids, melodies and chords from strings and lists. |
 | **Processing** | Gain, fades, trims, mono/stereo, resampling, mixing; normalization by **peak, RMS or LUFS** (ITU-R BS.1770-4) with a peak ceiling. |
 | **Sample preparation** | `SamplePrep` recipes cut the silence before the attack and after the tail, limit the length, downmix, level and correct the tuning. `dart run sampler_x:encode_mp3` turns WAV recordings into small, gapless MP3s (needs [LAME](https://lame.sourceforge.io)). |
+| **Save and load** | Instruments and sequences as **JSON**: samples are referred to by name (your app supplies the audio on load) or embedded as base64 WAV for self-contained files. Strict loading with errors that name the JSON path. |
 | **Output** | Float buffers, **WAV bytes** that `just_audio`, `audioplayers` and every player read, and optional file saving. |
 
 No playback, notation or UI: sampler_x renders, and the audio package of your
@@ -146,6 +147,21 @@ final pad = sample.copyWith(
 );
 ```
 
+**Save and load as JSON**, for user projects or presets:
+
+```dart
+// Samples are referred to by Sample.name; nothing but settings is written.
+final String text = SamplerJson.encode(SamplerJson.sequenceToJson(song));
+
+// On load, map each reference back to audio you have decoded…
+final Sequence song2 = SamplerJson.sequenceFromJson(SamplerJson.decode(text),
+    resolveAudio: (ref) => buffers[ref]!);
+
+// …or store the audio inside the file (base64 WAV, lossless by default).
+final kitJson = SamplerJson.instrumentToJson(kit, embedAudio: true);
+final Instrument kit2 = SamplerJson.instrumentFromJson(kitJson);
+```
+
 **Render off the UI thread** on Android and iOS:
 
 ```dart
@@ -163,7 +179,7 @@ is a Flutter app for web, Android and iOS that exercises every feature with
 real recordings: drum pads with round robins, ghost notes and a hi-hat choke,
 a marimba with three velocity layers pitch-shifted over five octaves, a
 processing lab (fades, peak/RMS/LUFS), an envelope and loop editor, an 8-bar
-multi-track song rendered at any tempo and played back gaplessly, and 18
+multi-track song rendered at any tempo and played back gaplessly, and 19
 automated self tests. It runs from a fresh clone:
 
 ```bash

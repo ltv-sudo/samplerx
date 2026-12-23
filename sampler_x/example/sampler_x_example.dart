@@ -113,4 +113,18 @@ void main() {
       '${result.voiceCount} voices, peak ${result.peakDb.toStringAsFixed(1)} dBFS, '
       '${LoudnessMeter.integratedLufs(result.buffer).toStringAsFixed(1)} LUFS, '
       'WAV ${wav.length} bytes, loop ${result.loopStartFrame}..${result.loopEndFrame}.');
+
+  // 7. Save the song as JSON and load it back. These samples have no names,
+  // so the audio is embedded; named samples can be saved by reference and
+  // resolved on load with `resolveAudio: (ref) => buffers[ref]!`.
+  final text = SamplerJson.encode(
+      SamplerJson.sequenceToJson(sequence, embedAudio: true));
+  final loaded = SamplerJson.sequenceFromJson(SamplerJson.decode(text));
+  // Only the notes, for instruments the app builds in code:
+  final notes = SamplerJson.encode(
+      SamplerJson.sequenceToJson(sequence, includeInstruments: false));
+  final again = SamplerJson.sequenceFromJson(SamplerJson.decode(notes),
+      instruments: {'Drums': drums, 'Keys': keys});
+  print('JSON: ${text.length} bytes with audio, ${notes.length} bytes of '
+      'notes; ${loaded.tracks.length} + ${again.tracks.length} tracks loaded.');
 }

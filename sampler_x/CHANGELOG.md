@@ -1,3 +1,16 @@
+## 0.4.0
+
+- `SamplerJson` saves and loads instruments and sequences as JSON. Samples
+  are referred to by name and resolved by the app on load (sync or async),
+  or embedded as base64 WAV for self-contained files. Sequences can also be
+  saved without their instruments, referring to them by name. Round trips
+  render bit-identically; loading is strict, with errors that name the JSON
+  path.
+- `Sequence.explicitLengthBeats`: the length given to the constructor, or
+  `null` when it is derived from the notes.
+- The example app has a 19th self test that saves and loads its song and
+  drum kit.
+
 ## 0.3.2
 
 First release on pub.dev.

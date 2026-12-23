@@ -14,6 +14,7 @@ Each milestone ends with passing tests (where applicable) and a local git commit
 | M8 | Verification | builds for web, Android, iOS; performance check | All three builds succeed |
 | M10 | Sample preparation (0.3.0) | `AudioAnalysis`, the preparing `AudioProcessor` functions, `SamplePrep`, `AudioDecoder`, `Mp3Codec` `maxSeconds`, `bin/encode_mp3.dart`, moved from Chord X Progressions | Tests pass on the VM, dart2js and dart2wasm; the app's prepared samples and renders are bit-identical; `encode_mp3` reproduces its MP3s byte for byte |
 | M11 | Publishing (0.3.2) | pub.dev metadata, MIT licence, CHANGELOG, READMEs, CC0 test fixtures and CC0 demo samples, the GitHub repository | `dart pub publish --dry-run` passes; tests pass; the demo's 18 self tests pass on the CC0 samples |
+| M12 | JSON (0.4.0) | `SamplerJson`: instruments and sequences to and from JSON, audio by reference or embedded, strict loading; `Sequence.explicitLengthBeats`; a demo self test | Round trips render bit-identically on the VM, dart2js and dart2wasm; the demo's 19 self tests pass |
 | M9 | MP3 decoding (0.2.0) | `Mp3Codec`: the pure-Dart Layer III decoder moved here from the Chord X Progressions app, its tests and embedded fixtures | Tests pass on the VM, dart2js and dart2wasm, bit-identical output |
 
 ## Status (2026-10-12)
@@ -53,3 +54,11 @@ app's samples are now CC0 recordings from the Versilian Community Sample
 Library (the demo uses a drum kit and a marimba with three velocity layers,
 2.2 MB of MP3s made with `encode_mp3`). 119 unit tests pass on the VM; the
 demo's 18 self tests pass on web.
+
+## Status (2026-12-23, 0.4.0)
+
+M12 complete: `SamplerJson` saves and loads instruments and sequences as
+JSON, with audio by reference or embedded. 133 unit tests pass on the VM;
+the JSON tests also pass under dart2js and dart2wasm (Chrome). The demo's
+19 self tests pass on web (headless Chromium). 0.4.0 is prepared but not
+published.

@@ -68,6 +68,9 @@ WAV bytes ──WavCodec.decode──▶ AudioBuffer ──AudioProcessor.*─�
                      RenderResult ── .buffer (AudioBuffer) / .toWav() (Uint8List)
 ```
 
+Instruments and sequences save to and load from JSON with `SamplerJson`
+(§13).
+
 ---
 
 ## 2. Loading audio
@@ -534,4 +537,112 @@ final wav = await Isolate.run(() => const SequenceRenderer().render(seq).toWav()
 | Gap or click when a loop restarts | Render with `RenderMode.loop` and play it as in §9 "Gapless loop playback" (`RepeatedWav` on Android/iOS, Web Audio on web), never with the player's own repeat mode. |
 | Sample loop clicks | Add `crossfadeFrames`, pick loop points with `LoopTools.nearestZeroCrossing`. |
 | Drum hit cut short | It is in a choke group, or `maxPolyphony` is too low. |
+| `FormatException: $.… : unknown key` when loading JSON | A misspelt or unsupported key; the message lists the allowed keys (§13). |
+| `ArgumentError: … no audio reference` when saving JSON | Give the samples names, pass `audioRef`, or use `embedAudio: true` (§13). |
 | UI freezes during render | Run in `Isolate.run`; on web keep renders short. |
+
+---
+
+## 13. Saving and loading (JSON)
+
+`SamplerJson` turns an `Instrument` or a `Sequence` into a JSON document
+(a `Map<String, Object?>`) and back. Use it to store user projects,
+presets or generated songs.
+
+```dart
+// Save. Every sample's audio is written as a reference: its Sample.name.
+final Map<String, Object?> doc = SamplerJson.sequenceToJson(song);
+final String text = SamplerJson.encode(doc);          // pretty-printed JSON
+
+// Load. resolveAudio turns each reference back into an AudioBuffer.
+final Sequence song2 = SamplerJson.sequenceFromJson(SamplerJson.decode(text),
+    resolveAudio: (ref) => buffers[ref]!);
+
+// Self-contained: the audio is embedded as base64 WAV (float32 = lossless).
+final kitDoc = SamplerJson.instrumentToJson(kit, embedAudio: true);
+final Instrument kit2 = SamplerJson.instrumentFromJson(kitDoc);
+
+// Only the notes: tracks refer to instruments by name, which you supply.
+final notes = SamplerJson.sequenceToJson(song, includeInstruments: false);
+final song3 = SamplerJson.sequenceFromJson(notes,
+    instruments: {'Drums': drums, 'Keys': keys});
+```
+
+Loading audio asynchronously (Flutter assets, HTTP):
+
+```dart
+final Instrument inst = await SamplerJson.instrumentFromJsonAsync(doc,
+    loadAudio: (ref) async => AudioDecoder.decode(
+        (await rootBundle.load('assets/samples/$ref')).buffer.asUint8List()));
+// SamplerJson.audioRefs(doc) lists the references a loader must provide.
+```
+
+Rules:
+- **References.** By reference (the default), each sample's reference is
+  `Sample.name`, or what `audioRef: (sample) => ...` returns. A sample
+  without one, or two *different* buffers with the same reference, throw
+  `ArgumentError` on save. With `embedAudio: true` references are made
+  unique instead (`snare`, `snare_2`). Samples that share one
+  `AudioBuffer` share one reference and, after loading, one buffer.
+- **Exact.** A loaded object renders bit-identically to the original when
+  the resolver returns the same audio, or with `embedAudio` and the default
+  `embedEncoding: WavEncoding.float32`. `WavEncoding.pcm16` halves the size
+  but quantizes the audio. The resolver is called once per reference.
+- **Strict.** Unknown keys, wrong types, unknown enum names and values the
+  constructors reject throw `FormatException` whose message starts with the
+  JSON path, e.g. `$.instrument.zones[0].lowNote: expected an integer`.
+  Missing optional keys take the constructor defaults.
+- Prepared samples are saved as the audio they hold; `SamplePrep` recipes
+  are not stored. Render settings (`RenderOptions`) are not part of a
+  sequence.
+
+Document schema (version 1; every key below is written on save, optional
+ones marked `?` are written only when set; on load only the keys marked
+**required** must be present):
+
+```jsonc
+{
+  "format": "sampler_x",           // required
+  "version": 1,                    // required; SamplerJson.formatVersion
+  "kind": "instrument",            // required: "instrument" | "sequence"
+  "instrument": {                  // kind "instrument"
+    "name": "Keys",                // required
+    "envelope": {"type": "adsr", "attackSeconds": 0, "decaySeconds": 0,
+                 "sustainLevel": 1, "releaseSeconds": 0.05, "curve": "exponential"},
+                 // or {"type": "adr", "attackSeconds", "decaySeconds", "releaseSeconds", "curve"}
+    "gainDb": 0, "pan": 0, "maxPolyphony": 64, "velocitySensitivity": 1,
+    "chokeFadeSeconds": 0.01, "interpolation": "sinc",   // linear | cubic | sinc
+    "zones": [{                    // required, at least one
+      "name"?: "C4", "lowNote": 0, "highNote": 127, "lowVelocity": 1, "highVelocity": 127,
+      "rootNote"?: 60, "pitchTracking": 1, "gainDb": 0, "pan": 0,
+      "envelope"?: {...},          // as above; overrides the instrument's
+      "triggerMode": "gate",       // gate | oneShot
+      "roundRobinMode": "cycle",   // cycle | random | randomNoRepeat
+      "chokeGroup"?: 1,
+      "samples": [{                // required, at least one (round robins)
+        "audio": "c4.wav",         // required: reference or embeddedAudio key
+        "name"?: "c4.wav", "rootNote": 60, "tuneCents": 0, "gainDb": 0,
+        "startFrame": 0, "endFrame": 44100,   // endFrame defaults to the buffer end
+        "loop"?: {"startFrame": 4410, "endFrame": 22050, "crossfadeFrames": 0,
+                  "mode": "continuous",       // none | continuous | sustain
+                  "crossfadeCurve": "equalPower"} // linear | equalPower | exponential | sCurve
+      }]
+    }]
+  },
+  "sequence": {                    // kind "sequence"
+    "tempoBpm": 120, "lengthBeats"?: 16, "beatsPerBar": 4,
+    "tracks": [{                   // required
+      "instrument": 0,             // required: index into "instruments", or a name
+      "name": "Drums", "gainDb": 0, "pan": 0, "muted": false,
+      "events": [{"note": 36, "startBeat": 0, "durationBeats": 0.25,  // note, startBeat,
+                  "velocity": 100, "detuneCents": 0}]                 // durationBeats required
+    }]
+  },
+  "instruments"?: [ {...} ],       // kind "sequence": instrument objects as above
+  "embeddedAudio"?: {"c4.wav": {"wav": "<base64 WAV>"}}
+}
+```
+
+A gain of −∞ dB is written as the string `"-Infinity"`. A track's
+`"instrument"` name is looked up first in `instruments:` passed to the
+loader, then among the document's instruments (it must be unique there).

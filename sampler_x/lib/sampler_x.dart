@@ -25,6 +25,7 @@ export 'src/dsp/processing.dart';
 export 'src/dsp/resampler.dart' show Interpolation;
 export 'src/envelope.dart' hide EnvelopeGenerator;
 export 'src/instrument.dart' hide RoundRobinState;
+export 'src/json/sampler_json.dart';
 export 'src/sample.dart';
 export 'src/sample_prep.dart';
 export 'src/zone.dart';

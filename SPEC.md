@@ -97,12 +97,13 @@ lib/
     dsp/resampler.dart      // windowed-sinc / cubic / linear interpolation
     dsp/loop_tools.dart     // LoopTools: crossfade loops, zero crossings
     envelope.dart           // Envelope (ADSR, ADR), EnvelopeCurve
-    sample.dart             // Sample, SampleLoop, LoopMode
+    sample.dart             // Sample, SampleLoop, SampleLoopMode
     zone.dart               // SampleZone, RoundRobinMode, TriggerMode
     instrument.dart         // Instrument, KeyMapper, VelocityCurve
     sequence.dart           // Sequence, Track, NoteEvent, StepPattern
     render/voice.dart       // Voice (internal)
     render/renderer.dart    // SequenceRenderer, RenderOptions, RenderResult
+    json/sampler_json.dart  // SamplerJson: instruments and sequences as JSON
     io/…                    // file save/load implementations
 ```
 
@@ -501,6 +502,7 @@ class Sequence {
   Sequence({required List<Track> tracks, double tempoBpm = 120,
       double? lengthBeats, int beatsPerBar = 4});
   double get lengthBeats; // explicit, or end of last note rounded up to a bar
+  double? get explicitLengthBeats; // the constructor's lengthBeats, or null
   double beatsToSeconds(double beats, {double? tempoBpm});
 }
 class StepPattern {
@@ -607,6 +609,56 @@ Future<Uint8List> readAudioFile(String path);              // native only; throw
 bool get canAccessFileSystem;
 ```
 
+### 5.11 JSON (`SamplerJson`)
+
+```dart
+typedef AudioResolver = AudioBuffer Function(String ref);
+typedef AsyncAudioLoader = Future<AudioBuffer> Function(String ref);
+abstract final class SamplerJson {
+  static const int formatVersion = 1;            // written; newest read
+  static Map<String, Object?> instrumentToJson(Instrument i, {bool embedAudio = false,
+      String Function(Sample)? audioRef, WavEncoding embedEncoding = WavEncoding.float32});
+  static Map<String, Object?> sequenceToJson(Sequence s, {bool includeInstruments = true,
+      bool embedAudio = false, String Function(Sample)? audioRef, WavEncoding embedEncoding});
+  static Instrument instrumentFromJson(Map<String, Object?> json, {AudioResolver? resolveAudio});
+  static Sequence sequenceFromJson(Map<String, Object?> json, {AudioResolver? resolveAudio,
+      Map<String, Instrument> instruments = const {}});
+  static Future<Instrument> instrumentFromJsonAsync(json, {required AsyncAudioLoader loadAudio});
+  static Future<Sequence> sequenceFromJsonAsync(json, {required AsyncAudioLoader loadAudio,
+      Map<String, Instrument> instruments});
+  static Set<String> audioRefs(Map<String, Object?> json); // non-embedded references
+  static String encode(Map<String, Object?> json, {bool pretty = true});
+  static Map<String, Object?> decode(String text);
+}
+```
+
+- A document is an object with `format: "sampler_x"`, `version`, `kind`
+  (`instrument` or `sequence`), the `instrument` or the `sequence` plus its
+  `instruments` list, and optionally `embeddedAudio`. Keys mirror the
+  constructor parameter names (`VelocityCurve.sensitivity` is
+  `velocitySensitivity`); enums are written by name; −∞ dB is
+  `"-Infinity"`. The full schema is in `doc/AGENT_GUIDE.md` §13.
+- **Audio** is never written inline in a sample. Each sample has a string
+  reference (`Sample.name` or `audioRef`); samples sharing an
+  `AudioBuffer` (by identity) share a reference. The loader resolves a
+  reference from `embeddedAudio` (base64 WAV in `embedEncoding`) first,
+  then through `resolveAudio`, once per reference, so shared buffers stay
+  shared. Different buffers with one reference throw `ArgumentError` on
+  save unless embedding, which suffixes `_2`, `_3`, ….
+- A sequence writes each distinct instrument (by identity) once and tracks
+  refer to it by index. With `includeInstruments: false` tracks refer to
+  `Instrument.name`, resolved from the loader's `instruments` map. On load
+  a string reference is looked up there first, then by unique name in the
+  document. `Sequence.explicitLengthBeats` keeps an implicit length
+  implicit.
+- Round trips are exact: a loaded object renders bit-identically (float32
+  embedding or the same buffers from the resolver).
+- Loading is strict and reports `FormatException('<JSON path>: <reason>')`
+  for unknown keys, wrong types, unknown enum names, unsupported versions,
+  missing audio and values the constructors reject. Missing optional keys
+  take constructor defaults. Errors thrown by `resolveAudio` propagate.
+- `dart:convert` only; works on every platform.
+
 ---
 
 ## 6. Interoperability recipes (documented in README)
@@ -629,6 +681,8 @@ bool get canAccessFileSystem;
 | Situation | Exception |
 |---|---|
 | Malformed WAV / unsupported encoding | `FormatException` |
+| Invalid JSON document (message starts with the JSON path) | `FormatException` |
+| Sample without an audio reference, or a clashing reference, when saving JSON | `ArgumentError` |
 | Out-of-range argument (note, velocity, pan, times, frames) | `ArgumentError` / `RangeError` |
 | Channel/sample-rate mismatch where not supported | `ArgumentError` |
 | File system on web | `UnsupportedError` |
@@ -667,6 +721,11 @@ skipped (reported in `RenderResult.skippedEvents`).
   `test/encode_mp3_test.dart` (VM, skipped without LAME): an encoded WAV
   decodes to exactly its prepared frames; resampling and the length limit
   apply when asked.
+- JSON (`test/json_test.dart`, VM, dart2js and dart2wasm): sequences and
+  instruments saved by reference and embedded render bit-identically after
+  loading; every setting survives; shared buffers stay shared; references
+  are checked and made unique; the async loader loads each reference once;
+  hand-written minimal documents take defaults; errors name the JSON path.
 - A Flutter demo app (`sampler_x_demo/`, web/Android/iOS) using CC0 drum and
   marimba samples from the Versilian Community Sample Library (bundled as
   MP3s), exercising every feature, with an automated self-test screen and

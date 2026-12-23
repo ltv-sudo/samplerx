@@ -181,6 +181,10 @@ class Sequence {
 
   final double? _lengthBeats;
 
+  /// The `lengthBeats` given to the constructor, or `null` when the length
+  /// is derived from the notes (see [lengthBeats]).
+  double? get explicitLengthBeats => _lengthBeats;
+
   /// Musical length in beats (explicit, or derived from the notes).
   double get lengthBeats {
     final l = _lengthBeats;
