@@ -263,6 +263,32 @@ List<SelfTestCase> buildSelfTests(SampleLibrary lib) {
       check(differs, 'different seeds produced identical output');
       return 'seed 3 twice = identical bytes; seed 4 differs';
     }),
+    SelfTestCase('Save and load instruments and the song as JSON', () async {
+      final song = buildDemoSong(drums: drums, marimba: marimba);
+      // By reference: samples are named after their files; the app maps
+      // each name back to the audio it already loaded.
+      final byName = <String, AudioBuffer>{
+        for (final i in [drums, marimba])
+          for (final z in i.zones)
+            for (final s in z.samples) s.name!: s.buffer,
+      };
+      final text = SamplerJson.encode(SamplerJson.sequenceToJson(song));
+      final loaded = SamplerJson.sequenceFromJson(SamplerJson.decode(text),
+          resolveAudio: (ref) => byName[ref]!);
+      // Embedded: a self-contained drum kit.
+      final kitJson = SamplerJson.encode(SamplerJson.instrumentToJson(drums, embedAudio: true));
+      final kit = SamplerJson.instrumentFromJson(SamplerJson.decode(kitJson));
+      final a = _renderer.render(song).toWav(encoding: WavEncoding.float32);
+      final b = _renderer.render(loaded).toWav(encoding: WavEncoding.float32);
+      final c = _renderer.render(song.copyWith(tracks: [for (final t in song.tracks) t.instrument == drums ? t.copyWith(instrument: kit) : t])).toWav(encoding: WavEncoding.float32);
+      var same = a.length == b.length && a.length == c.length;
+      for (var i = 0; same && i < a.length; i++) {
+        same = a[i] == b[i] && a[i] == c[i];
+      }
+      check(same, 'loaded song renders differently');
+      return 'song ${(text.length / 1024).toStringAsFixed(1)} KB by reference, '
+          'kit ${(kitJson.length / 1024 / 1024).toStringAsFixed(1)} MB embedded; renders bit-identical';
+    }),
     SelfTestCase('Render in a background isolate (compute)', () async {
       final song = buildDemoSong(drums: drums, marimba: marimba);
       final sw = Stopwatch()..start();

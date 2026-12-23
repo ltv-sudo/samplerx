@@ -25,9 +25,9 @@ flutter run -d <android-or-ios-device>
 - **Sequence**: an 8-bar song on three tracks (drums, marimba arpeggio and
   bass) rendered at any tempo as a one-shot or a seamless loop, played back
   gaplessly through `just_audio` (or Web Audio on the web), and saved as WAV.
-- **Self test**: 18 automated checks of decoding, processing, pitch accuracy,
+- **Self test**: 19 automated checks of decoding, processing, pitch accuracy,
   round robins, velocity layers, choke, envelopes, loops, tempo, determinism,
-  isolates, gapless playback and file saving.
+  JSON save and load, isolates, gapless playback and file saving.
 
 Run the self tests without tapping anything:
 

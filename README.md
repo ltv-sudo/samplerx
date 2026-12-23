@@ -34,6 +34,8 @@ immutable and deterministic, and it ships with a
 - **Processing and preparation**: fades, trims, resampling, and
   **peak, RMS or LUFS** normalization; recipes that trim, level and retune
   raw recordings; a CLI that turns WAVs into compact MP3s.
+- **Save and load** instruments and sequences as **JSON**, with samples
+  referred to by name or embedded.
 - **Output** as float buffers or WAV bytes for `just_audio`, `audioplayers`
   or any player.
 
@@ -75,7 +77,7 @@ contract is in the [agent guide](sampler_x/doc/AGENT_GUIDE.md).
 | Folder | What it is |
 |---|---|
 | [`sampler_x/`](sampler_x) | The Dart package published on pub.dev: library, tests, docs, the `encode_mp3` tool. |
-| [`sampler_x_demo/`](sampler_x_demo) | The example Flutter app (web, Android, iOS) with CC0 drum and marimba samples and 18 self tests. |
+| [`sampler_x_demo/`](sampler_x_demo) | The example Flutter app (web, Android, iOS) with CC0 drum and marimba samples and 19 self tests. |
 | [`SPEC.md`](SPEC.md) | The technical specification. |
 | [`PLAN.md`](PLAN.md) | Milestones and status. |
 | [`AGENTS.md`](AGENTS.md) | Rules for coding agents working in this repository. |

@@ -2,8 +2,8 @@ name: sampler_x
 description: >-
   Pure-Dart music sampler: WAV/MP3 samples, round robins, velocity layers,
   pitch-shifting, ADSR, seamless loops, LUFS normalization and
-  multi-instrument sequencing, rendered to WAV.
-version: 0.3.2
+  multi-instrument sequencing, rendered to WAV, saved as JSON.
+version: 0.4.0
 homepage: https://github.com/ltv-sudo/samplerx
 repository: https://github.com/ltv-sudo/samplerx/tree/main/sampler_x
 issue_tracker: https://github.com/ltv-sudo/samplerx/issues
