@@ -202,3 +202,58 @@ final class _WeightBank {
   final int firstOffset;
   final Float64List rows;
 }
+
+/// Short, high-quality interpolation for reading audio that is already at
+/// the output rate at a rate very close to 1 (a few cents of pitch change).
+/// Used for humanized tuning on top of a cached sinc resample (internal).
+///
+/// A Kaiser-windowed sinc of [taps] taps with [phases] precomputed phases
+/// (nearest phase, no interpolation between phases). No band limiting: at
+/// rates within ±25 cents of 1 there is nothing to anti-alias.
+abstract final class FineInterpolator {
+  /// Taps per output sample.
+  static const int taps = 8;
+
+  /// Offset of the first tap relative to `floor(position)`.
+  static const int firstOffset = -taps ~/ 2 + 1;
+
+  /// Number of precomputed fractional phases.
+  static const int phases = 4096;
+
+  static const double _beta = 7.0;
+
+  /// `(phases + 1) × taps` weights, DC-normalized; row `p` is for
+  /// fraction `p / phases`.
+  static final Float64List table = _build();
+
+  /// Largest cents offset handled by the fine step (larger ones are
+  /// resampled exactly).
+  static const double maxCents = 25;
+
+  static Float64List _build() {
+    final t = Float64List((phases + 1) * taps);
+    final i0b = Interpolator._besselI0(_beta);
+    const half = taps / 2;
+    for (var p = 0; p <= phases; p++) {
+      final frac = p / phases;
+      var sum = 0.0;
+      for (var k = 0; k < taps; k++) {
+        final x = (firstOffset + k) - frac;
+        final r = x / half;
+        double v;
+        if (r.abs() >= 1) {
+          v = 0;
+        } else {
+          final sinc = x == 0 ? 1.0 : math.sin(math.pi * x) / (math.pi * x);
+          v = sinc * Interpolator._besselI0(_beta * math.sqrt(1 - r * r)) / i0b;
+        }
+        t[p * taps + k] = v;
+        sum += v;
+      }
+      for (var k = 0; k < taps; k++) {
+        t[p * taps + k] /= sum;
+      }
+    }
+    return t;
+  }
+}

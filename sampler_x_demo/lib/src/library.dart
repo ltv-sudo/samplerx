@@ -119,7 +119,7 @@ class SampleLibrary {
       for (final g in group) {
         drums[g] = [
           for (final (name, b) in (drumBuffers[g] ?? const <(String, AudioBuffer)>[])..sort((a, b) => a.$1.compareTo(b.$1)))
-            Sample(AudioProcessor.applyGain(b, gain), name: name),
+            Sample(AudioProcessor.applyGain(b, gain), name: name, id: name),
         ];
       }
     }
@@ -163,6 +163,9 @@ class SampleLibrary {
           chokeGroup: choke,
           pan: pan,
           name: prefix,
+          // Stable keys let a RoundRobinMemory follow the kit across renders,
+          // even when the kit is rebuilt.
+          roundRobinKey: 'drums:$prefix',
         );
     return Instrument(
       name: 'Drums',

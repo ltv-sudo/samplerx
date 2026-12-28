@@ -127,4 +127,59 @@ void main() {
       instruments: {'Drums': drums, 'Keys': keys});
   print('JSON: ${text.length} bytes with audio, ${notes.length} bytes of '
       'notes; ${loaded.tracks.length} + ${again.tracks.length} tracks loaded.');
+
+  // 8. A new take on every render: a strummed chord with three variations
+  // per string whose round robins never repeat from one take to the next,
+  // subtle humanizing, and a plan edited before rendering.
+  final guitar = Instrument(
+    name: 'Guitar',
+    zones: KeyMapper.spread({
+      for (final root in [40, 52, 64])
+        root: [
+          for (var v = 0; v < 3; v++)
+            Sample(tone(midiNoteToFrequency(root) * (1 + v * 0.002)),
+                rootNote: root, id: 'gtr-$root-$v')
+        ],
+    },
+        roundRobinMode: RoundRobinMode.randomNoRepeat,
+        roundRobinKeyPrefix: 'gtr'),
+    envelope: const Envelope.adsr(releaseSeconds: 0.2),
+  );
+  const strumNotes = [40, 47, 52, 56, 59, 64]; // E major, 25 ms apart
+  final strum = Sequence(tempoBpm: 120, lengthBeats: 4, tracks: [
+    Track(instrument: guitar, events: [
+      for (var i = 0; i < strumNotes.length; i++)
+        NoteEvent(
+          note: strumNotes[i],
+          startBeat: i * 0.05,
+          durationBeats: 3.5,
+          // The bass string varies less.
+          humanize:
+              i == 0 ? const Humanize.subtleBass(noteSpacingMs: 25) : null,
+        ),
+    ]),
+  ]);
+  final memory = RoundRobinMemory();
+  final options = RenderOptions(
+    roundRobinMemory: memory,
+    phraseKey: 'E-strum',
+    resampleCache: ResampleCache(),
+    masterGainDb: -9,
+    humanize: const Humanize.subtle(noteSpacingMs: 25, keepFirstNote: true),
+  );
+  for (var takeNo = 1; takeNo <= 3; takeNo++) {
+    final plan = renderer.plan(strum, options);
+    // Own rule after the dice: the top string stays the loudest.
+    final top = plan.notes.last;
+    top.gainDb = plan.notes.map((n) => n.gainDb).reduce(math.max) + 1;
+    final take = renderer.renderPlan(plan);
+    final picks =
+        [for (final n in plan.notes) 'v${n.layers.single.sample}'].join(' ');
+    print('Take $takeNo: variations $picks, '
+        'peak ${take.peakDb.toStringAsFixed(1)} dBFS.');
+  }
+  // Save the memory with the app's state; load it with fromJson.
+  final saved = SamplerJson.encode(memory.toJson());
+  print(
+      'Round-robin memory: ${RoundRobinMemory.fromJson(SamplerJson.decode(saved))}.');
 }

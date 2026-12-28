@@ -104,6 +104,15 @@ class Sample {
   /// * [startFrame]/[endFrame]: playback range (end exclusive, default end
   ///   of buffer).
   /// * [loop]: optional loop region inside the playback range.
+  /// * [id]: a stable name for this recording, used by `RoundRobinMemory`
+  ///   (to remember which variation played last even when zones and samples
+  ///   are rebuilt) and by `ResampleCache`. Samples with the same id must
+  ///   hold the same audio.
+  /// * [attackFrame]: the buffer frame where the attack is heard (for
+  ///   example after a breath, a pick noise or a slow swell). When set, a
+  ///   note's start time is when this frame is heard, corrected for the
+  ///   playback rate, so variations with different lead-ins line up. Must lie
+  ///   within [startFrame]…[endFrame]. `null` (default) = [startFrame].
   ///
   /// Throws [ArgumentError]/[RangeError] for invalid ranges.
   Sample(
@@ -115,6 +124,8 @@ class Sample {
     this.startFrame = 0,
     int? endFrame,
     this.loop,
+    this.id,
+    this.attackFrame,
   })  : endFrame = endFrame ?? buffer.frameCount,
         playbackBuffer = _bake(buffer, loop) {
     checkMidiNote(rootNote, 'rootNote');
@@ -122,6 +133,11 @@ class Sample {
     if (!tuneCents.isFinite) throw ArgumentError.value(tuneCents, 'tuneCents');
     RangeError.checkValidRange(
         startFrame, this.endFrame, buffer.frameCount, 'startFrame', 'endFrame');
+    final a = attackFrame;
+    if (a != null && (a < startFrame || a >= this.endFrame)) {
+      throw RangeError.range(a, startFrame, this.endFrame - 1, 'attackFrame',
+          'must lie within the playback range');
+    }
     final l = loop;
     if (l != null && l.mode != SampleLoopMode.none) {
       if (l.startFrame < startFrame ||
@@ -197,6 +213,15 @@ class Sample {
   /// Loop region, or `null`.
   final SampleLoop? loop;
 
+  /// Stable identifier of the recording, or `null` (see the constructor).
+  final String? id;
+
+  /// Buffer frame where the attack is heard, or `null` for [startFrame].
+  final int? attackFrame;
+
+  /// Frames played before the attack ([attackFrame] − [startFrame], or 0).
+  int get leadInFrames => attackFrame == null ? 0 : attackFrame! - startFrame;
+
   /// Whether this sample has an active loop.
   bool get isLooped => loop != null && loop!.mode != SampleLoopMode.none;
 
@@ -205,6 +230,7 @@ class Sample {
 
   /// Returns a copy with some properties replaced. Passing [buffer] keeps
   /// the playback range only if it still fits; otherwise pass new ranges.
+  /// Passing [buffer] also drops [attackFrame] unless a new one is given.
   Sample copyWith({
     AudioBuffer? buffer,
     String? name,
@@ -215,6 +241,9 @@ class Sample {
     int? endFrame,
     SampleLoop? loop,
     bool clearLoop = false,
+    String? id,
+    int? attackFrame,
+    bool clearAttackFrame = false,
   }) {
     final b = buffer ?? this.buffer;
     return Sample(b,
@@ -224,7 +253,11 @@ class Sample {
         gainDb: gainDb ?? this.gainDb,
         startFrame: startFrame ?? (buffer == null ? this.startFrame : 0),
         endFrame: endFrame ?? (buffer == null ? this.endFrame : b.frameCount),
-        loop: clearLoop ? null : (loop ?? this.loop));
+        loop: clearLoop ? null : (loop ?? this.loop),
+        id: id ?? this.id,
+        attackFrame: clearAttackFrame
+            ? null
+            : (attackFrame ?? (buffer == null ? this.attackFrame : null)));
   }
 
   static AudioBuffer _bake(AudioBuffer buffer, SampleLoop? loop) {
@@ -242,6 +275,6 @@ class Sample {
 
   @override
   String toString() =>
-      'Sample(${name ?? 'unnamed'}, root ${NoteNames.name(rootNote)}, '
+      'Sample(${id ?? name ?? 'unnamed'}, root ${NoteNames.name(rootNote)}, '
       '${buffer.durationSeconds.toStringAsFixed(2)} s${isLooped ? ', $loop' : ''})';
 }

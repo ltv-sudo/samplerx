@@ -263,6 +263,40 @@ List<SelfTestCase> buildSelfTests(SampleLibrary lib) {
       check(differs, 'different seeds produced identical output');
       return 'seed 3 twice = identical bytes; seed 4 differs';
     }),
+    SelfTestCase('Round robins and humanizing continue across renders', () async {
+      // The kit is rebuilt for every take; the memory follows it by key.
+      final memory = RoundRobinMemory();
+      Sequence fill() => Sequence(tempoBpm: 120, lengthBeats: 2, tracks: [
+            Track(
+                instrument: lib.buildDrums(),
+                events: StepPattern.parse('x.x.x.xx', note: GmDrums.snare)),
+          ]);
+      const opts = RenderOptions(channels: 1, humanize: Humanize(timingMs: 4, levelDb: 1.5, tuneCents: 3));
+      int? last;
+      final takes = <String>{};
+      for (var take = 0; take < 6; take++) {
+        final r = _renderer.render(fill(), opts.copyWith(roundRobinMemory: memory));
+        for (final n in r.plan!.notes) {
+          final s = n.layers.single.sample;
+          check(s != last, 'take $take repeated snare variation $s');
+          last = s;
+          check(n.humanizeLevelDb.abs() <= 1.5 && n.humanizeCents.abs() <= 3, 'humanize out of range');
+        }
+        final ch = r.buffer.channel(0);
+        takes.add([for (var i = 0; i < ch.length; i += 997) ch[i].toStringAsFixed(5)].join());
+      }
+      check(takes.length == 6, 'takes are not all different');
+      final copy = memory.copy();
+      final a = _renderer.render(fill(), opts.copyWith(roundRobinMemory: memory)).buffer.channel(0);
+      final b = _renderer.render(fill(), opts.copyWith(roundRobinMemory: copy)).buffer.channel(0);
+      var same = a.length == b.length;
+      for (var i = 0; same && i < a.length; i++) {
+        same = a[i] == b[i];
+      }
+      check(same, 'same memory state rendered differently');
+      return '6 takes of 5 snares: no variation twice in a row, all takes different; '
+          'same memory state = identical take';
+    }),
     SelfTestCase('Save and load instruments and the song as JSON', () async {
       final song = buildDemoSong(drums: drums, marimba: marimba);
       // By reference: samples are named after their files; the app maps

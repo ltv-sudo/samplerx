@@ -16,14 +16,16 @@ literally. Every public symbol named here exists in
    iOS, desktop and plain Dart. Import `sampler_x_io.dart` only if you need
    files.
 3. **Immutable values.** `AudioBuffer`, `Sample`, `SampleZone`,
-   `Instrument`, `NoteEvent`, `Track`, `Sequence`, `RenderOptions` are never
-   modified by the library. Processing returns new objects. Use `copyWith`
-   to derive variants.
+   `Instrument`, `NoteEvent`, `Track`, `Sequence`, `RenderOptions`,
+   `Humanize` are never modified by the library. Processing returns new
+   objects. Use `copyWith` to derive variants. The exceptions are the
+   caller-owned state objects `RoundRobinMemory` and `ResampleCache`, which
+   a render updates, and `RenderPlan`, which you may edit (§8.1).
 4. **Units are in the names.** `...Seconds`, `...Beats`, `...Frames`,
    `...Db`, `...Bpm`, `...Cents`. Beats are quarter notes. Gains are dB
    (0 = unity). Pan is −1 (left) … +1 (right). MIDI note 60 = C4.
-5. **Deterministic.** The same inputs and `RenderOptions.seed` produce
-   bit-identical output.
+5. **Deterministic.** The same inputs, `RenderOptions.seed` and
+   `RoundRobinMemory` state produce bit-identical output.
 6. **Validation is eager.** Constructors throw `ArgumentError`/`RangeError`
    with a message naming the bad parameter. WAV parsing throws
    `FormatException`. Rendering valid objects never throws.
@@ -64,6 +66,7 @@ WAV bytes ──WavCodec.decode──▶ AudioBuffer ──AudioProcessor.*─�
                                      Sequence(tracks, tempoBpm, lengthBeats)
                                                                     │
                        SequenceRenderer().render(sequence, RenderOptions(...))
+                        (= renderPlan(plan(sequence, options)), §8.1)
                                                                     │
                      RenderResult ── .buffer (AudioBuffer) / .toWav() (Uint8List)
 ```
@@ -192,6 +195,8 @@ final sample = Sample(
   gainDb: 0,
   startFrame: 0,          // playback range (end exclusive)
   endFrame: null,
+  id: 'pad-C3-1',         // stable name for round-robin memory and caches
+  attackFrame: null,      // frame where the attack is heard (null = startFrame)
   loop: SampleLoop.fromSeconds(
     startSeconds: 1.20, endSeconds: 3.80, crossfadeSeconds: 0.08,
     sampleRate: buffer.sampleRate,
@@ -208,6 +213,15 @@ final sample = Sample(
   Requirements: `crossfadeFrames ≤ loop.startFrame` and `≤ loop length`.
 - Choose loop points with `LoopTools.nearestZeroCrossing(buffer, frame)`
   and verify with `LoopTools.seamJump(...)` vs `LoopTools.maxStepInside(...)`.
+- `id`: a stable name for the recording. `RoundRobinMemory` and
+  `ResampleCache` use it, so they keep working when samples are rebuilt.
+  Samples with the same id must hold the same audio.
+- `attackFrame`: where the attack is heard (after a breath, pick noise or
+  swell). A note's start time then means *when the attack is heard*:
+  playback starts earlier by the lead-in (`leadInFrames`), corrected for the
+  playback rate, so variations with different lead-ins land together. A
+  lead-in that does not fit before time 0 is trimmed (one-shot) or wrapped
+  to the end (loop).
 - Looping requires a gated note: a looping sample in a `TriggerMode.oneShot`
   zone is played as `gate` (otherwise it would never stop).
 
@@ -233,7 +247,12 @@ SampleZone(
 - Pitch for MIDI note *n*: `(n − root) × pitchTracking` semitones
   `+ sample.tuneCents/100 + event.detuneCents/100`.
 - **Round robin modes**: `cycle` (in order), `random`, `randomNoRepeat`.
-  State is per track per render; random choices use `RenderOptions.seed`.
+  History is kept per zone (shared by tracks using the same zone); random
+  choices use `RenderOptions.seed`. Without a `RoundRobinMemory` it lasts
+  one render; with one it carries over between renders (§8.1). Give zones a
+  `roundRobinKey` (and samples an `id`) so the memory recognises them when
+  they are rebuilt; `KeyMapper.spread`/`drumKit` take
+  `roundRobinKeyPrefix: 'gtr'` and name the zones `'gtr:<root>'`.
 - **Velocity layers**: give zones disjoint velocity ranges on the same keys.
   Overlapping zones all sound (layering).
 - **Fill a MIDI range by pitch-shifting**:
@@ -311,7 +330,8 @@ final seq = Sequence(
     Track(instrument: keys, gainDb: -3, pan: 0.2, events: [
       ...StepPattern.chord([48, 52, 55], startBeat: 0, durationBeats: 4),
       ...StepPattern.melody([72, 74, null, 76], stepBeats: 0.5, startBeat: 4),
-      const NoteEvent(note: 79, startBeat: 8, durationBeats: 2, velocity: 90, detuneCents: 0),
+      const NoteEvent(note: 79, startBeat: 8, durationBeats: 2, velocity: 90,
+          detuneCents: 0, gainDb: 0),   // gainDb: level after zone selection
     ]),
   ],
 );
@@ -326,6 +346,8 @@ final RenderResult result = renderer.render(seq, const RenderOptions(
   normalizeMode: NormalizationMode.lufs, normalizeTargetDb: -14, peakCeilingDb: -1,
   declickSeconds: 0.002,
   seed: 0,
+  // humanize: Humanize(...), roundRobinMemory: memory, phraseKey: 'intro',
+  // resampleCache: cache   (§8.1)
 ));
 ```
 
@@ -352,6 +374,88 @@ Rules:
   `result.loopEndFrame`, `result.musicalLengthFrames`, `result.appliedGainDb`.
 - One note preview: `renderer.renderNote(inst, note: 60, velocity: 100,
   durationSeconds: 1, tailSeconds: 2)` → `AudioBuffer`.
+- `result.plan` is the `RenderPlan` that was rendered (§8.1).
+
+### 8.1 A new take on every render: memory, humanizing, plans
+
+Rendering the same phrase again (a strummed chord, a drum fill) should sound
+like a new performance. Four pieces work together:
+
+```dart
+final memory = RoundRobinMemory();    // keep for the app's lifetime; toJson() to save
+final cache = ResampleCache();        // pitch-shifted samples, reused (one per isolate)
+
+RenderResult take(Sequence strum) => const SequenceRenderer().render(strum, RenderOptions(
+  roundRobinMemory: memory,           // round robins continue across renders
+  phraseKey: 'Em-strum',              // this phrase avoids its own last picks
+  resampleCache: cache,
+  humanize: const Humanize.subtle(noteSpacingMs: 25, keepFirstNote: true),
+));
+```
+
+**`RoundRobinMemory`** (caller-owned, updated by every render):
+- `randomNoRepeat` never plays the same variation twice in a row for a zone,
+  within a render or from one render to the next. `cycle` continues where
+  the last render stopped. One variation: always played.
+- `phraseKey`: rendering the phrase again also avoids the variation it used
+  last time at each position (the k-th note of the phrase in a zone), even
+  with other phrases rendered in between. If both rules can't be met, the
+  phrase rule wins.
+- Keys: zones by `SampleZone.roundRobinKey`, variations by `Sample.id`.
+  Without them: object identity and index (lost when rebuilt, not saved).
+- `copy()` / `restore(snapshot)` to drop a take rendered ahead but never
+  played; `clear()`; `toJson()` / `RoundRobinMemory.fromJson(json)`;
+  `takes` counts renders. Bounded by `maxEntries` (least recently used go
+  first). The take counter is mixed into the random seeds, so renders with
+  the same `seed` differ, and the same seed + memory state repeat exactly.
+- Isolates: the memory is copied in and out like any object. Return it:
+  `final (wav, mem) = await Isolate.run(() { final r = renderer.render(seq,
+  RenderOptions(roundRobinMemory: m)); return (r.toWav(), m); });` then keep
+  `mem` (or `memory.restore(mem)`).
+
+**`Humanize(timingMs:, levelDb:, tuneCents:, keepFirstNote:, keepNoteEnds:)`**:
+- Each value is a hard maximum either way (triangular distribution, mean 0).
+  `Humanize.subtle(noteSpacingMs: s)` = ±(2 ms + 6 % of s), ±2 dB, ±4 cents;
+  `Humanize.subtleBass(...)` = ±0.5 dB, ±1.5 cents. Default: off.
+- Where: `RenderOptions.humanize` (all tracks) < `Track.humanize` <
+  `NoteEvent.humanize` (per note maximums only; the two flags come from the
+  track or render setting).
+- Level is a gain after zone selection: it never changes the velocity or
+  the velocity layer. `NoteEvent.gainDb` is the fixed counterpart.
+- Tuning adds to `detuneCents`, `Sample.tuneCents` and the zone's shift.
+- Timing moves the start (the moment the attack is heard).
+  `keepFirstNote`: each track's earliest note stays exactly in place.
+  `keepNoteEnds`: note-offs stay where written. A start before 0 is clamped
+  (one-shot) or wrapped to the end (loop).
+- Notes that start together get independent values. Round robins, timing,
+  level and tuning use separate random streams: turning one on never
+  changes the others.
+
+**Plan, edit, render.** `renderer.plan(sequence, options)` returns a
+`RenderPlan` without rendering: `plan.notes` lists every `PlannedNote` with
+`track`, `event`, `note`, `velocity`, `layers` (`PlannedLayer.zone`,
+`PlannedLayer.sample`: indices into `Instrument.zones` / `SampleZone.samples`),
+`startFrame` (attack time, output frames), `endFrame` (note-off), `gainDb`
+(note gain + humanized level), `cents` (detune + humanized tuning), and the
+drawn values `timingOffsetFrames`, `humanizeLevelDb`, `humanizeCents`. The
+editable fields are `startFrame`, `endFrame`, `gainDb`, `cents` and a
+layer's `sample`. Then `renderer.renderPlan(plan)`. `plan()` already updates
+the memory.
+
+```dart
+final plan = renderer.plan(strum, options);
+final top = plan.notes.last;                                  // keep one note on top
+top.gainDb = plan.notes.map((n) => n.gainDb).reduce(math.max) + 1;
+final result = renderer.renderPlan(plan);
+```
+
+**`ResampleCache(maxBytes: 64 << 20)`**: pitch-shifted samples kept between
+renders, keyed by `Sample.id` (else the `AudioBuffer` object), range and
+rate; least recently used entries are dropped after a render. Humanized
+tuning plays the cached copy through a short fine-tuning filter (12-tap… see
+§11) instead of a new sinc resample per note.
+
+With none of these used, output is bit-identical to 0.4.0.
 
 ---
 
@@ -505,6 +609,13 @@ final keys = Instrument(
 ### Render off the UI thread (Android/iOS)
 ```dart
 final wav = await Isolate.run(() => const SequenceRenderer().render(seq).toWav());
+
+// With a RoundRobinMemory, hand the updated copy back:
+final (bytes, updated) = await Isolate.run(() {
+  final r = const SequenceRenderer().render(seq, RenderOptions(roundRobinMemory: memory));
+  return (r.toWav(), memory);
+});
+memory.restore(updated);
 ```
 
 ---
@@ -517,7 +628,15 @@ final wav = await Isolate.run(() => const SequenceRenderer().render(seq).toWav()
   aliasing. Shifts beyond ±12 semitones from a root sound increasingly
   unnatural; add more roots instead.
 - Within one render, each (sample, playback rate) pair is resampled once and
-  shared by all notes, so repeated notes are cheap.
+  shared by all notes, so repeated notes are cheap. A `ResampleCache` keeps
+  them between renders.
+- Humanized tuning (up to ±25 cents beyond the written detune) is applied by
+  an 8-tap windowed-sinc fine step on top of the cached resample, not by a
+  new sinc resample per note. Its error against an exact sinc resample is
+  about −86 dB on tonal material and −58 dB on a cymbal recording; it costs
+  about 10–15 ns per voice and output frame (Dart AOT), roughly doubling the
+  time of a render that only plays cached samples. Larger offsets are
+  resampled exactly.
 - Typical cost (Dart VM, laptop): a 32 s, 2-track loop with ~400 voices
   renders in ~1.3 s with `sinc`, ~0.3–0.7 s with `cubic`/`linear`.
   Phones are a few times slower; web (JS) slower again. Use `cubic` for
@@ -539,6 +658,8 @@ final wav = await Isolate.run(() => const SequenceRenderer().render(seq).toWav()
 | Drum hit cut short | It is in a choke group, or `maxPolyphony` is too low. |
 | `FormatException: $.… : unknown key` when loading JSON | A misspelt or unsupported key; the message lists the allowed keys (§13). |
 | `ArgumentError: … no audio reference` when saving JSON | Give the samples names, pass `audioRef`, or use `embedAudio: true` (§13). |
+| A round robin repeats across renders | Pass the same `RoundRobinMemory` every time; give rebuilt zones a `roundRobinKey` and samples an `id`; after `Isolate.run`, keep the memory it returns. |
+| Variations with a breath or pick noise sound late | Set `Sample.attackFrame` on each variation. |
 | UI freezes during render | Run in `Isolate.run`; on web keep renders short. |
 
 ---
@@ -618,11 +739,12 @@ ones marked `?` are written only when set; on load only the keys marked
       "envelope"?: {...},          // as above; overrides the instrument's
       "triggerMode": "gate",       // gate | oneShot
       "roundRobinMode": "cycle",   // cycle | random | randomNoRepeat
-      "chokeGroup"?: 1,
+      "chokeGroup"?: 1, "roundRobinKey"?: "gtr:64",
       "samples": [{                // required, at least one (round robins)
         "audio": "c4.wav",         // required: reference or embeddedAudio key
         "name"?: "c4.wav", "rootNote": 60, "tuneCents": 0, "gainDb": 0,
         "startFrame": 0, "endFrame": 44100,   // endFrame defaults to the buffer end
+        "id"?: "c4-1", "attackFrame"?: 120,
         "loop"?: {"startFrame": 4410, "endFrame": 22050, "crossfadeFrames": 0,
                   "mode": "continuous",       // none | continuous | sustain
                   "crossfadeCurve": "equalPower"} // linear | equalPower | exponential | sCurve
@@ -634,8 +756,11 @@ ones marked `?` are written only when set; on load only the keys marked
     "tracks": [{                   // required
       "instrument": 0,             // required: index into "instruments", or a name
       "name": "Drums", "gainDb": 0, "pan": 0, "muted": false,
+      "humanize"?: {"timingMs": 3, "levelDb": 2, "tuneCents": 4,
+                    "keepFirstNote": false, "keepNoteEnds": false},
       "events": [{"note": 36, "startBeat": 0, "durationBeats": 0.25,  // note, startBeat,
-                  "velocity": 100, "detuneCents": 0}]                 // durationBeats required
+                  "velocity": 100, "detuneCents": 0,                  // durationBeats required
+                  "gainDb"?: 0, "humanize"?: {...}}]
     }]
   },
   "instruments"?: [ {...} ],       // kind "sequence": instrument objects as above

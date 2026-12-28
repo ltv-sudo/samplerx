@@ -26,6 +26,10 @@ immutable and deterministic, and it ships with a
 - **WAV and MP3 decoding** in pure Dart, including a gapless MP3 decoder.
 - **Instruments** with key and velocity zones, **round robins**, **velocity
   layers**, **choke groups** and fine tuning.
+- **A new take on every render**: round robins that carry over between
+  renders (also with rebuilt zones and in isolates), phrase-aware picks,
+  bounded **humanizing** of timing, level and tuning, attack points that
+  line up variations, and a plan you can edit before rendering.
 - **Pitch-shifting** to fill a keyboard from a few recorded notes, with sinc
   interpolation.
 - **ADSR and ADR envelopes** and **seamless crossfaded sample loops**.
@@ -77,7 +81,7 @@ contract is in the [agent guide](sampler_x/doc/AGENT_GUIDE.md).
 | Folder | What it is |
 |---|---|
 | [`sampler_x/`](sampler_x) | The Dart package published on pub.dev: library, tests, docs, the `encode_mp3` tool. |
-| [`sampler_x_demo/`](sampler_x_demo) | The example Flutter app (web, Android, iOS) with CC0 drum and marimba samples and 19 self tests. |
+| [`sampler_x_demo/`](sampler_x_demo) | The example Flutter app (web, Android, iOS) with CC0 drum and marimba samples and 20 self tests. |
 | [`SPEC.md`](SPEC.md) | The technical specification. |
 | [`PLAN.md`](PLAN.md) | Milestones and status. |
 | [`AGENTS.md`](AGENTS.md) | Rules for coding agents working in this repository. |
