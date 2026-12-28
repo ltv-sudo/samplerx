@@ -23,17 +23,22 @@ final class Voice {
     required Interpolation quality,
     required this.order,
     ResampledSource? cache,
+    int skipFrames = 0,
+    double fineRate = 1.0,
   })  : _cache = cache,
         _data = cache != null ? cache.channels : sample.playbackBuffer.channels,
-        _rate = cache != null ? 1.0 : rate,
+        _rate = fineRate != 1.0 ? fineRate : (cache != null ? 1.0 : rate),
         _pos = cache != null ? 0.0 : sample.startFrame.toDouble(),
         _end = cache != null ? cache.length : sample.endFrame,
+        _fine = fineRate != 1.0,
         _noteOff = noteOffFrame ?? -1,
         _env = EnvelopeGenerator(envelope, outputSampleRate,
             minReleaseSeconds: declickSeconds),
         _declick = math.max(1, (declickSeconds * outputSampleRate).round()),
         _interp = Interpolator(quality),
-        _fast = cache != null || rate == 1.0 {
+        _fast = fineRate == 1.0 && (cache != null || rate == 1.0) {
+    assert(!_fine || cache != null || rate == 1.0,
+        'the fine step reads audio already at the output rate');
     final l = sample.loop;
     if (cache == null && l != null && l.mode != SampleLoopMode.none) {
       _looping = true;
@@ -41,8 +46,15 @@ final class Voice {
       _loopStart = l.startFrame;
       _loopEnd = l.endFrame;
     }
+    if (skipFrames > 0) {
+      // The beginning was trimmed (its lead-in did not fit before time 0).
+      _pos += skipFrames * _rate;
+      if (_looping && _pos >= _loopEnd) {
+        _pos = _loopStart + (_pos - _loopEnd) % (_loopEnd - _loopStart);
+      }
+    }
     // Starting inside the audio (offset > 0) gets a declick fade-in.
-    _startRamp = sample.startFrame > 0 ? _declick : 0;
+    _startRamp = sample.startFrame > 0 || skipFrames > 0 ? _declick : 0;
     // Constant-power pan with unity gain at centre (each side capped at 1).
     final theta = (pan.clamp(-1.0, 1.0) + 1) * math.pi / 4;
     _gainL = gain * math.min(1.0, math.sqrt2 * math.cos(theta));
@@ -72,6 +84,7 @@ final class Voice {
   final int _declick;
   final Interpolator _interp;
   final bool _fast;
+  final bool _fine;
   bool _looping = false;
   SampleLoopMode _loopMode = SampleLoopMode.none;
   int _loopStart = 0, _loopEnd = 0;
@@ -79,6 +92,59 @@ final class Voice {
   int _rampPos = 0;
   late final double _gainL, _gainR, _gainMono;
   bool _done = false;
+
+  // Fine-step scratch. Plain Float64Lists that only this class creates, so
+  // the compiler can access them directly (no typed-data dispatch).
+  Float64List _fineL = Float64List(0);
+  Float64List _fineR = Float64List(0);
+  Float64List _window = Float64List(0);
+
+  // Computes the next [n] frames of the fine step (reading [data] at
+  // `_pos`, `_pos + _rate`, …) into [_fineL] / [_fineR], in tight loops.
+  void _fillFine(List<Float32List> data, int n) {
+    if (_fineL.length < n) {
+      _fineL = Float64List(n);
+      _fineR = Float64List(n);
+    }
+    const taps = FineInterpolator.taps;
+    const first = FineInterpolator.firstOffset;
+    const phases = FineInterpolator.phases;
+    final ft = FineInterpolator.table;
+    final end = _end;
+    final rate = _rate;
+    final lo = _pos.toInt() + first;
+    final hi = (_pos + (n - 1) * rate).toInt() + first + taps + 1;
+    final width = hi - lo;
+    if (_window.length < width) _window = Float64List(width + 64);
+    final win = _window;
+    for (var c = 0; c < data.length && c < 2; c++) {
+      // Copy the source window once (zero outside the playable range).
+      final src = data[c];
+      final a = math.max(lo, 0), b = math.min(hi, end);
+      for (var i = lo; i < a; i++) {
+        win[i - lo] = 0;
+      }
+      for (var i = a; i < b; i++) {
+        win[i - lo] = src[i];
+      }
+      for (var i = math.max(b, lo); i < hi; i++) {
+        win[i - lo] = 0;
+      }
+      final dst = c == 0 ? _fineL : _fineR;
+      var pos = _pos;
+      for (var k = 0; k < n; k++) {
+        final i0 = pos.toInt();
+        final row = ((pos - i0) * phases + 0.5).toInt() * taps;
+        final s = i0 + first - lo;
+        var acc = 0.0;
+        for (var t = 0; t < taps; t++) {
+          acc += ft[row + t] * win[s + t];
+        }
+        dst[k] = acc;
+        pos += rate;
+      }
+    }
+  }
 
   /// Whether the voice has finished and can be discarded.
   bool get done => _done;
@@ -92,10 +158,25 @@ final class Voice {
   /// Mixes frames `[from, to)` (absolute output frames) into [out].
   /// Returns the last output frame written + 1 (or [from] if none).
   int render(List<Float32List> out, int from, int to) {
+    if (!_fine) return _render(out, from, to);
+    // The fine step is computed in short blocks that stay in the CPU cache.
+    var last = from;
+    for (var f = from; f < to && !_done; f += _fineBlock) {
+      final w = _render(out, f, math.min(to, f + _fineBlock));
+      if (w > f) last = w;
+    }
+    return last;
+  }
+
+  static const int _fineBlock = 256;
+
+  int _render(List<Float32List> out, int from, int to) {
     if (_done) return from;
     final cache = _cache;
     if (cache != null) {
-      cache.ensure(_pos.toInt() + (to - from) + 1);
+      cache.ensure(_fine
+          ? (_pos + (to - from) * _rate).toInt() + FineInterpolator.taps + 2
+          : _pos.toInt() + (to - from) + 1);
       _data = cache.channels; // may have been reallocated
     }
     final data = _data;
@@ -113,6 +194,9 @@ final class Voice {
     final interp = _interp;
     final w = interp.weights;
     var lastWritten = from;
+    if (_fine) _fillFine(data, to - from);
+    final fineL = _fineL;
+    final fineR = srcChannels > 1 ? _fineR : _fineL;
 
     for (var f = from; f < to; f++) {
       if (f == _noteOff) {
@@ -143,6 +227,10 @@ final class Voice {
         final i = _pos.toInt();
         sl = l0[i];
         sr = r0[i];
+      } else if (_fine) {
+        final k = f - from;
+        sl = fineL[k];
+        sr = fineR[k];
       } else {
         final i0 = _pos.floor();
         interp.prepare(_pos - i0, _rate);
@@ -215,6 +303,9 @@ final class ResampledSource {
 
   /// Output frames available in total.
   final int length;
+
+  /// Bytes held by [channels].
+  int get bytes => channels.length * channels.first.length * 4;
 
   /// Rendered data (grows on demand; read up to [filled]).
   List<Float32List> channels;

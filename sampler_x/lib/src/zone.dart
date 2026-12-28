@@ -50,6 +50,11 @@ class SampleZone {
   /// * [envelope]: overrides the instrument envelope for this zone.
   /// * [chokeGroup]: a note in this zone fades out sounding voices of the
   ///   same instrument whose zone has the same choke group.
+  /// * [roundRobinKey]: a stable name under which a `RoundRobinMemory`
+  ///   remembers this zone's last variation, so "no repeat" and "cycle"
+  ///   carry over between renders even when the zone object is rebuilt.
+  ///   Zones that share a key share their round-robin history. `null` =
+  ///   remembered by object identity (lost when the zone is rebuilt).
   SampleZone({
     required List<Sample> samples,
     this.lowNote = 0,
@@ -65,6 +70,7 @@ class SampleZone {
     this.roundRobinMode = RoundRobinMode.cycle,
     this.chokeGroup,
     this.name,
+    this.roundRobinKey,
   }) : samples = List.unmodifiable(samples) {
     if (samples.isEmpty) {
       throw ArgumentError('A SampleZone needs at least one sample.');
@@ -130,6 +136,9 @@ class SampleZone {
 
   /// Optional display name.
   final String? name;
+
+  /// Stable round-robin key, or `null` (see the constructor).
+  final String? roundRobinKey;
 
   /// Whether ([note], [velocity]) falls into this zone.
   bool matches(int note, int velocity) =>

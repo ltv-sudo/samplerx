@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'dsp/util.dart';
+import 'humanize.dart';
 import 'instrument.dart';
 
 /// One note in a [Track]: pitch, velocity, start and length in beats.
@@ -18,6 +19,8 @@ class NoteEvent {
     required this.durationBeats,
     this.velocity = 100,
     this.detuneCents = 0,
+    this.gainDb = 0,
+    this.humanize,
   });
 
   /// MIDI note (0…127).
@@ -36,6 +39,16 @@ class NoteEvent {
   /// Extra pitch offset for this note in cents.
   final double detuneCents;
 
+  /// Extra gain for this note in dB, applied after the zone is chosen (unlike
+  /// [velocity], it never switches velocity layers).
+  final double gainDb;
+
+  /// Humanize maximums for this note, or `null` to use the track's (or the
+  /// render's). Use it to let some notes, such as a bass note, vary less.
+  /// Only the three maximums are read here; `keepFirstNote` and
+  /// `keepNoteEnds` come from the track or render setting.
+  final Humanize? humanize;
+
   /// End position in beats.
   double get endBeat => startBeat + durationBeats;
 
@@ -50,6 +63,8 @@ class NoteEvent {
     if (!detuneCents.isFinite) {
       throw ArgumentError.value(detuneCents, 'detuneCents');
     }
+    checkDb(gainDb, 'gainDb');
+    humanize?.validate();
   }
 
   /// Copy with some fields replaced.
@@ -58,13 +73,18 @@ class NoteEvent {
           double? startBeat,
           double? durationBeats,
           int? velocity,
-          double? detuneCents}) =>
+          double? detuneCents,
+          double? gainDb,
+          Humanize? humanize,
+          bool clearHumanize = false}) =>
       NoteEvent(
         note: note ?? this.note,
         startBeat: startBeat ?? this.startBeat,
         durationBeats: durationBeats ?? this.durationBeats,
         velocity: velocity ?? this.velocity,
         detuneCents: detuneCents ?? this.detuneCents,
+        gainDb: gainDb ?? this.gainDb,
+        humanize: clearHumanize ? null : (humanize ?? this.humanize),
       );
 
   /// Copy moved by [beats] (may be negative as long as the result is ≥ 0).
@@ -77,7 +97,8 @@ class NoteEvent {
 
 /// A list of [NoteEvent]s played by one [Instrument], with mixer settings.
 ///
-/// Polyphony limits, round-robin state and choke groups apply per track.
+/// Polyphony limits and choke groups apply per track. Round-robin history
+/// is kept per zone (see `RoundRobinMemory`), across tracks.
 class Track {
   /// Creates a track and validates every event.
   Track({
@@ -87,11 +108,13 @@ class Track {
     this.gainDb = 0,
     this.pan = 0,
     this.muted = false,
+    this.humanize,
   })  : events = List.unmodifiable(events),
         name = name ?? instrument.name {
     for (final e in events) {
       e.validate();
     }
+    humanize?.validate();
     checkDb(gainDb, 'gainDb');
     checkPan(pan, 'pan');
   }
@@ -114,6 +137,11 @@ class Track {
   /// Muted tracks are not rendered.
   final bool muted;
 
+  /// Humanize settings for this track, or `null` to use
+  /// `RenderOptions.humanize`. [NoteEvent.humanize] overrides the maximums
+  /// per note.
+  final Humanize? humanize;
+
   /// End of the last event in beats (0 if empty).
   double get endBeat => events.fold(0.0, (m, e) => math.max(m, e.endBeat));
 
@@ -125,6 +153,8 @@ class Track {
     double? gainDb,
     double? pan,
     bool? muted,
+    Humanize? humanize,
+    bool clearHumanize = false,
   }) =>
       Track(
         instrument: instrument ?? this.instrument,
@@ -133,6 +163,7 @@ class Track {
         gainDb: gainDb ?? this.gainDb,
         pan: pan ?? this.pan,
         muted: muted ?? this.muted,
+        humanize: clearHumanize ? null : (humanize ?? this.humanize),
       );
 }
 

@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dsp/resampler.dart';
 import 'dsp/util.dart';
 import 'envelope.dart';
+import 'round_robin.dart';
 import 'sample.dart';
 import 'zone.dart';
 
@@ -166,6 +167,9 @@ abstract final class KeyMapper {
   /// [lowNote]…[highNote] are not mapped. If [maxShiftSemitones] is set, no
   /// key is mapped further than that from its root (gaps stay silent).
   ///
+  /// If [roundRobinKeyPrefix] is set, each zone gets the
+  /// [SampleZone.roundRobinKey] `'<prefix>:<root>'` (e.g. `'guitar:64'`).
+  ///
   /// The remaining parameters are passed to every [SampleZone].
   static List<SampleZone> spread(
     Map<int, List<Sample>> samplesByRoot, {
@@ -178,6 +182,7 @@ abstract final class KeyMapper {
     Envelope? envelope,
     TriggerMode triggerMode = TriggerMode.gate,
     RoundRobinMode roundRobinMode = RoundRobinMode.cycle,
+    String? roundRobinKeyPrefix,
   }) {
     checkMidiNote(lowNote, 'lowNote');
     checkMidiNote(highNote, 'highNote');
@@ -208,6 +213,8 @@ abstract final class KeyMapper {
         triggerMode: triggerMode,
         roundRobinMode: roundRobinMode,
         name: NoteNames.name(r),
+        roundRobinKey:
+            roundRobinKeyPrefix == null ? null : '$roundRobinKeyPrefix:$r',
       ));
     }
     return zones;
@@ -218,7 +225,8 @@ abstract final class KeyMapper {
   /// [samplesByNote] maps a MIDI note (e.g. General MIDI 36 = kick) to its
   /// round-robin hits. [chokeGroups] optionally maps notes to choke group
   /// ids (e.g. `{42: 1, 46: 1}` lets a closed hi-hat cut an open one).
-  /// [names] optionally names the zones.
+  /// [names] optionally names the zones. If [roundRobinKeyPrefix] is set,
+  /// each zone gets the [SampleZone.roundRobinKey] `'<prefix>:<note>'`.
   static List<SampleZone> drumKit(
     Map<int, List<Sample>> samplesByNote, {
     Map<int, int> chokeGroups = const {},
@@ -227,6 +235,7 @@ abstract final class KeyMapper {
     Envelope? envelope,
     Map<int, double> gainDb = const {},
     Map<int, double> pan = const {},
+    String? roundRobinKeyPrefix,
   }) {
     return [
       for (final e in samplesByNote.entries)
@@ -243,6 +252,9 @@ abstract final class KeyMapper {
           gainDb: gainDb[e.key] ?? 0,
           pan: pan[e.key] ?? 0,
           name: names[e.key],
+          roundRobinKey: roundRobinKeyPrefix == null
+              ? null
+              : '$roundRobinKeyPrefix:${e.key}',
         ),
     ];
   }
@@ -299,34 +311,16 @@ abstract final class GmDrums {
   static const int crash2 = 57;
 }
 
-/// Picks round-robin variations; state lives per render.
+/// Picks round-robin variations with state that lives only as long as this
+/// object (internal; renders use `RoundRobinMemory`).
 final class RoundRobinState {
   /// Creates state using [random] for random modes.
-  RoundRobinState(this._random);
+  RoundRobinState(math.Random random)
+      : _picker = RoundRobinPicker(
+            RoundRobinMemory(maxEntries: 1 << 30), random, null);
 
-  final math.Random _random;
-  final Map<SampleZone, int> _last = {};
+  final RoundRobinPicker _picker;
 
   /// Next sample of [zone].
-  Sample pick(SampleZone zone) {
-    final n = zone.samples.length;
-    if (n == 1) return zone.samples.first;
-    final last = _last[zone];
-    int i;
-    switch (zone.roundRobinMode) {
-      case RoundRobinMode.cycle:
-        i = last == null ? 0 : (last + 1) % n;
-      case RoundRobinMode.random:
-        i = _random.nextInt(n);
-      case RoundRobinMode.randomNoRepeat:
-        if (last == null) {
-          i = _random.nextInt(n);
-        } else {
-          i = _random.nextInt(n - 1);
-          if (i >= last) i++;
-        }
-    }
-    _last[zone] = i;
-    return zone.samples[i];
-  }
+  Sample pick(SampleZone zone) => zone.samples[_picker.pick(zone)];
 }

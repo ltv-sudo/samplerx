@@ -21,6 +21,7 @@ and it comes with an [operational guide for AI coding agents](doc/AGENT_GUIDE.md
 |---|---|
 | **Decoding** | WAV (8/16/24/32-bit PCM, 32-bit float, `smpl` loop points) and **MP3** through a pure-Dart, gapless Layer III decoder (ported from [minimp3](https://github.com/lieff/minimp3)). |
 | **Instruments** | Zones by key and velocity, **round robins** (cycle, random, random without repeats), **velocity layers**, **choke groups**, per-sample fine tuning. |
+| **New take every render** | A caller-owned `RoundRobinMemory` carries round robins across renders (by stable keys, so rebuilt zones and isolates work), with a **phrase** rule; `Humanize` adds bounded random **timing, level and tuning**; `Sample.attackFrame` lines up variations with different lead-ins; `plan()` / `renderPlan()` let you edit every decision before audio is rendered. |
 | **Pitch-shifting** | Fill a whole keyboard from a few recorded notes with `KeyMapper.spread`; linear, cubic or band-limited **sinc** interpolation. |
 | **Envelopes** | **ADSR** and **ADR**, per instrument or per zone, with a velocity curve. |
 | **Seamless loops** | Sample loops with baked crossfades, continuous or sustain mode; sequences render as a one-shot or as a **gapless loop** whose tails wrap to the start. |
@@ -125,6 +126,30 @@ final kit = Instrument(name: 'Kit', envelope: Envelope.none, zones: [
 ]);
 ```
 
+**A new performance on every render** (strummed chord, round robins that
+never repeat in a row, subtle humanizing, a steady bass):
+
+```dart
+final memory = RoundRobinMemory();            // keep it; save with toJson()
+final cache = ResampleCache();                // pitch-shifted samples, reused
+
+Uint8List strum(List<NoteEvent> notes) {
+  final guitar = Instrument(name: 'Guitar', zones: KeyMapper.spread(
+      {for (final e in recordings.entries)        // root -> variations
+        e.key: [for (final (i, b) in e.value.indexed)
+            Sample(b, rootNote: e.key, id: '${e.key}-$i', attackFrame: attacks[b])]},
+      roundRobinMode: RoundRobinMode.randomNoRepeat, roundRobinKeyPrefix: 'gtr'));
+  final song = Sequence(tempoBpm: 120, tracks: [Track(instrument: guitar, events: notes)]);
+  final plan = const SequenceRenderer().plan(song, RenderOptions(
+      roundRobinMemory: memory, phraseKey: 'Em', resampleCache: cache,
+      humanize: const Humanize.subtle(noteSpacingMs: 25, keepFirstNote: true)));
+  // Your own rules after the dice: keep the top string the loudest.
+  final top = plan.notes.last;
+  top.gainDb = plan.notes.map((n) => n.gainDb).reduce(math.max) + 1;
+  return const SequenceRenderer().renderPlan(plan).toWav();
+}
+```
+
 **Prepare raw recordings** (trim, limit, level, retune) before mapping them:
 
 ```dart
@@ -179,7 +204,7 @@ is a Flutter app for web, Android and iOS that exercises every feature with
 real recordings: drum pads with round robins, ghost notes and a hi-hat choke,
 a marimba with three velocity layers pitch-shifted over five octaves, a
 processing lab (fades, peak/RMS/LUFS), an envelope and loop editor, an 8-bar
-multi-track song rendered at any tempo and played back gaplessly, and 19
+multi-track song rendered at any tempo and played back gaplessly, and 20
 automated self tests. It runs from a fresh clone:
 
 ```bash
@@ -210,6 +235,7 @@ dart test -p chrome                        # web (dart2js)
 dart test -p chrome --compiler dart2wasm   # web (Wasm)
 dart run tool/embed_test_fixtures.dart     # after changing test/fixtures/
 dart run tool/benchmark.dart               # renders with the example app's samples
+dart compile exe tool/bench_humanize.dart -o /tmp/bench && /tmp/bench  # cost of humanizing
 ```
 
 ## Credits

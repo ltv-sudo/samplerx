@@ -392,6 +392,8 @@ class Sample {
     int startFrame = 0,         // playback start offset
     int? endFrame,              // playback end (exclusive)
     SampleLoop? loop,
+    String? id,                 // stable name (round-robin memory, resample cache)
+    int? attackFrame,           // frame where the attack is heard (default startFrame)
   });
   factory Sample.fromWav(Uint8List bytes, {...}); // uses `smpl` loop/root when present & not overridden
 }
@@ -403,6 +405,13 @@ class Sample {
 - When `crossfadeFrames > 0` the loop crossfade is **baked once** at
   construction (via `LoopTools.crossfadeLoop`), so rendering is cheap and the
   loop seam is sample-continuous.
+- `attackFrame` (within the playback range): a note's start time is when
+  this frame is heard. The voice starts `round(leadInFrames / rate)` output
+  frames earlier, where `rate` includes every pitch change of the note. A
+  lead-in that does not fit before time 0 is trimmed (the voice starts at
+  0, later in the sample, with a declick ramp) in `oneShot` mode and
+  wrapped to the end in `loop` mode.
+- `id`: samples with the same id hold the same audio.
 
 ### 5.6 Zones, round robins and key mapping
 
@@ -422,6 +431,7 @@ class SampleZone {
     TriggerMode triggerMode = TriggerMode.gate,
     RoundRobinMode roundRobinMode = RoundRobinMode.cycle,
     int? chokeGroup,                    // voices in the same group cut each other
+    String? roundRobinKey,              // stable key for RoundRobinMemory
   });
 }
 ```
@@ -429,10 +439,12 @@ class SampleZone {
 Playback rate for a note:
 `rate = 2^((note − root)·pitchTracking/12 + (tuneCents + noteDetune)/1200) · sampleRate_src / sampleRate_out`.
 
-**Round robins**: each zone keeps a per-render counter. `cycle` plays variations
-in order; `random` picks uniformly; `randomNoRepeat` never repeats the previous
-variation (when > 1). Random choices come from a seeded PRNG
-(`RenderOptions.seed`) so renders are deterministic.
+**Round robins**: each zone remembers its last variation. `cycle` plays
+variations in order; `random` picks uniformly; `randomNoRepeat` never repeats
+the previous variation (when > 1). Random choices come from a seeded PRNG
+(`RenderOptions.seed`) so renders are deterministic. Without a
+`RoundRobinMemory` the history lasts one render (keyed by zone identity,
+as in 0.4.0); with one it carries over between renders (§5.9.2).
 
 **Trigger modes**: `oneShot` ignores note-off — the voice plays to the sample
 end (or until an ADR decay finishes). `gate` starts the release at note-off.
@@ -450,7 +462,9 @@ abstract final class KeyMapper {
   /// roots and extended to [lowNote, highNote] at the ends. Fills a MIDI range
   /// by pitch-shifting each sample to its neighbouring notes.
   static List<SampleZone> spread(Map<int, List<Sample>> samplesByRoot,
-      {int lowNote = 0, int highNote = 127, int? maxShiftSemitones, ...zone options});
+      {int lowNote = 0, int highNote = 127, int? maxShiftSemitones,
+       String? roundRobinKeyPrefix,   // zones get roundRobinKey '<prefix>:<root>'
+       ...zone options});
   /// One fixed-pitch, one-shot zone per note (drum kits).
   static List<SampleZone> drumKit(Map<int, List<Sample>> samplesByNote, {...});
 }
@@ -492,11 +506,14 @@ class VelocityCurve { const VelocityCurve({double sensitivity = 1.0}); double ga
 ```dart
 class NoteEvent {
   const NoteEvent({required int note, required double startBeat,
-      required double durationBeats, int velocity = 100, double detuneCents = 0});
+      required double durationBeats, int velocity = 100, double detuneCents = 0,
+      double gainDb = 0,          // gain after zone selection (never switches layers)
+      Humanize? humanize});       // per-note maximums
 }
 class Track {
   Track({required Instrument instrument, List<NoteEvent> events = const [],
-      String? name, double gainDb = 0, double pan = 0, bool muted = false});
+      String? name, double gainDb = 0, double pan = 0, bool muted = false,
+      Humanize? humanize});       // overrides RenderOptions.humanize
 }
 class Sequence {
   Sequence({required List<Track> tracks, double tempoBpm = 120,
@@ -532,6 +549,10 @@ class RenderOptions {
     NormalizationMode? normalizeMode, double normalizeTargetDb = -1,
     double declickSeconds = 0.002,
     int seed = 0,
+    Humanize humanize = Humanize.off,
+    RoundRobinMemory? roundRobinMemory,  // caller-owned, updated by the render
+    String? phraseKey,
+    ResampleCache? resampleCache,        // caller-owned, kept between renders
   });
 }
 
@@ -541,12 +562,15 @@ class RenderResult {
   final int loopStartFrame, loopEndFrame;   // loop mode: 0 / frameCount
   final double peakDb;
   final bool clipped;                       // any |sample| > 1 before encoding
+  final RenderPlan? plan;                   // what was rendered (§5.9.2)
   Uint8List toWav({WavEncoding encoding = WavEncoding.pcm16, bool dither = true});
 }
 
 class SequenceRenderer {
   const SequenceRenderer();
   RenderResult render(Sequence sequence, [RenderOptions options = const RenderOptions()]);
+  RenderPlan plan(Sequence sequence, [RenderOptions options = const RenderOptions()]);
+  RenderResult renderPlan(RenderPlan plan);   // render == renderPlan(plan(...))
   AudioBuffer renderNote(Instrument instrument, {required int note, int velocity = 100,
       required double durationSeconds, double tailSeconds = 2, RenderOptions options = ...});
 }
@@ -585,6 +609,61 @@ the rate is exactly 1.
 **Timing**: event start frames are `round(startBeat · 60/tempo · sampleRate)`;
 note-off frames likewise from `startBeat + durationBeats`. Timing is
 sample-accurate and independent of block size.
+
+### 5.9.2 Takes: round-robin memory, humanizing, plans (0.5.0)
+
+**`RoundRobinMemory`** (caller-owned). Entries: per zone key the last
+variation; per (phrase, zone key) the list of variations the phrase played
+there, in order. Zone key = `SampleZone.roundRobinKey`, else the zone object
+(identity; not saved). Variation token = `'id:' + Sample.id`, else
+`'#' + index`. A token that no longer resolves imposes no constraint. Picks:
+`cycle` = last + 1; `random` = uniform; `randomNoRepeat` = uniform over the
+variations that are neither the zone's last nor the phrase's previous pick
+at this position; if none is left, only the phrase rule applies. Phrase
+lists are stored when the plan is complete. LRU eviction beyond
+`maxEntries`. `takes` counts plans; random streams are seeded with
+`mixSeed(seed, stream, takes)` (streams 0 round robins, 1 timing, 2 level,
+3 tuning; a 32-bit xorshift mix, identical on VM, JS and Wasm). Without a
+memory, round robins use `Random(seed)` as in 0.4.0. JSON:
+`{"format": "sampler_x_round_robin", "version": 1, "maxEntries", "takes",
+"entries": [{"zone", "last"} | {"phrase", "zone", "picks": [...]}]}`,
+least recently used first.
+
+**`Humanize`** `(timingMs, levelDb, tuneCents, keepFirstNote, keepNoteEnds)`.
+Per note, one value `u = r₁ + r₂ − 1` (triangular on (−1, 1)) is drawn from
+each stream, whether or not that dimension is enabled. Maximums come from
+`NoteEvent.humanize ?? Track.humanize ?? RenderOptions.humanize`; the flags
+from `Track.humanize ?? RenderOptions.humanize`. Timing offset =
+`clamp(round(u·timingMs·sr/1000), ±floor(timingMs·sr/1000))` frames (0 for
+each track's first note with `keepFirstNote`); level = `u·levelDb` dB added
+to the note gain; tuning = `u·tuneCents` cents added to the detune. Note-off
+moves with the start unless `keepNoteEnds`. A start < 0 becomes 0
+(`oneShot`) or start + k·length (`loop`, the note-off moves with it).
+
+**`RenderPlan`**: `sequence`, `options`, `tempoBpm`, `musicalLengthFrames`,
+`skippedEvents`, and `notes` (modifiable) of `PlannedNote(track, event, note,
+velocity, writtenStartFrame, writtenEndFrame, startFrame*, endFrame*,
+gainDb*, cents*, layers: [PlannedLayer(zone, sample*)], timingOffsetFrames,
+humanizeLevelDb, humanizeCents)`; `*` = editable. Notes are in the order of
+0.4.0's trigger sort (start frame, then track), which is also the pick
+order. `renderPlan` sorts the voices of all layers stably by their start
+frame (attack minus lead-in).
+
+**Tuning path.** Let `fine = cents − NoteEvent.detuneCents`. If
+`0 < |fine| ≤ 25`, the sample is non-looping and the instrument uses `sinc`,
+the voice reads the cached sinc resample at the note's other pitch (or the
+raw sample when that rate is exactly 1) through a fine step at rate
+`2^(fine/1200)`: an 8-tap Kaiser-windowed sinc (β = 7) with 4096 nearest
+phases, computed in blocks of 256 frames. Otherwise `fine` goes into the
+exact playback rate.
+
+**`ResampleCache(maxBytes)`**: `ResampledSource`s keyed by
+`(Sample.id + buffer shape, or the AudioBuffer object), startFrame,
+endFrame, rate)`, LRU, trimmed after each render while the bytes held exceed
+`maxBytes`. Output is identical with or without a cache.
+
+**Compatibility.** With no memory, no humanizing, no `gainDb`, no
+`attackFrame`, output is bit-identical to 0.4.0.
 
 ### 5.9.1 `RepeatedWav`
 
@@ -638,6 +717,12 @@ abstract final class SamplerJson {
   constructor parameter names (`VelocityCurve.sensitivity` is
   `velocitySensitivity`); enums are written by name; −∞ dB is
   `"-Infinity"`. The full schema is in `doc/AGENT_GUIDE.md` §13.
+- 0.5.0 adds optional keys, written only when set: sample `id`,
+  `attackFrame`; zone `roundRobinKey`; track `humanize`; event `gainDb`
+  (when ≠ 0) and `humanize` (`{timingMs, levelDb, tuneCents, keepFirstNote,
+  keepNoteEnds}`). The format version stays 1; 0.4.0 readers reject
+  documents that use these keys (unknown key). `RoundRobinMemory` has its
+  own document (§5.9.2).
 - **Audio** is never written inline in a sample. Each sample has a string
   reference (`Sample.name` or `audioRef`); samples sharing an
   `AudioBuffer` (by identity) share a reference. The loader resolves a
@@ -726,6 +811,17 @@ skipped (reported in `RenderResult.skippedEvents`).
   loading; every setting survives; shared buffers stay shared; references
   are checked and made unique; the async loader loads each reference once;
   hand-written minimal documents take defaults; errors name the JSON path.
+- Takes (`test/round_robin_test.dart`, `test/humanize_test.dart`, VM,
+  dart2js and dart2wasm; `test/vm_only_test.dart`, VM): 1,000 renders with
+  rebuilt zones and 2, 3, 5 variations never repeat in a row and use every
+  variation within 10 % of evenly; phrases never repeat their own last
+  picks; JSON, copy/restore and isolate round trips continue identically;
+  1,000 humanized renders stay within the maximums, average near 0 and all
+  differ; the same seed and memory repeat exactly; streams are independent;
+  attacks land within 1 frame of the plan at three pitches; level never
+  switches a velocity layer; the fine step is within −70 dB of an exact
+  resample; a cache never changes the output; renders without the new
+  features match hashes recorded with 0.4.0.
 - A Flutter demo app (`sampler_x_demo/`, web/Android/iOS) using CC0 drum and
   marimba samples from the Versilian Community Sample Library (bundled as
   MP3s), exercising every feature, with an automated self-test screen and

@@ -3,6 +3,7 @@ import '../audio_buffer.dart';
 import '../dsp/processing.dart';
 import '../dsp/resampler.dart';
 import '../envelope.dart';
+import '../humanize.dart';
 import '../instrument.dart';
 import '../sample.dart';
 import '../sequence.dart';
@@ -128,6 +129,7 @@ abstract final class SamplerJson {
         'gainDb': _db(t.gainDb),
         'pan': t.pan,
         'muted': t.muted,
+        if (t.humanize != null) 'humanize': _humanize(t.humanize!),
         'events': [
           for (final e in t.events)
             {
@@ -136,6 +138,8 @@ abstract final class SamplerJson {
               'durationBeats': e.durationBeats,
               'velocity': e.velocity,
               'detuneCents': e.detuneCents,
+              if (e.gainDb != 0) 'gainDb': _db(e.gainDb),
+              if (e.humanize != null) 'humanize': _humanize(e.humanize!),
             }
         ],
       });
@@ -249,6 +253,14 @@ const String _root = r'$';
 
 Object _db(double db) => db == double.negativeInfinity ? '-Infinity' : db;
 
+Map<String, Object?> _humanize(Humanize h) => {
+      'timingMs': h.timingMs,
+      'levelDb': h.levelDb,
+      'tuneCents': h.tuneCents,
+      'keepFirstNote': h.keepFirstNote,
+      'keepNoteEnds': h.keepNoteEnds,
+    };
+
 // ------------------------------------------------------------------ writer
 
 final class _Writer {
@@ -321,6 +333,8 @@ final class _Writer {
       'gainDb': _db(s.gainDb),
       'startFrame': s.startFrame,
       'endFrame': s.endFrame,
+      if (s.id != null) 'id': s.id,
+      if (s.attackFrame != null) 'attackFrame': s.attackFrame,
       if (l != null)
         'loop': {
           'startFrame': l.startFrame,
@@ -346,6 +360,7 @@ final class _Writer {
         'triggerMode': z.triggerMode.name,
         'roundRobinMode': z.roundRobinMode.name,
         if (z.chokeGroup != null) 'chokeGroup': z.chokeGroup,
+        if (z.roundRobinKey != null) 'roundRobinKey': z.roundRobinKey,
         'samples': [for (final s in z.samples) sample(s)],
       };
 
@@ -601,6 +616,28 @@ final class _Reader {
     return e;
   }
 
+  Humanize? humanize(Map<String, Object?> parent, String parentPath) {
+    if (parent['humanize'] == null) return null;
+    final path = '$parentPath.humanize';
+    final m = item(parent['humanize'], path);
+    allowKeys(path, m, const {
+      'timingMs',
+      'levelDb',
+      'tuneCents',
+      'keepFirstNote',
+      'keepNoteEnds'
+    });
+    final h = Humanize(
+      timingMs: number(m, 'timingMs', path, 0),
+      levelDb: number(m, 'levelDb', path, 0),
+      tuneCents: number(m, 'tuneCents', path, 0),
+      keepFirstNote: boolean(m, 'keepFirstNote', path, false),
+      keepNoteEnds: boolean(m, 'keepNoteEnds', path, false),
+    );
+    build(path, h.validate);
+    return h;
+  }
+
   Sample sample(Map<String, Object?> m, String path) {
     allowKeys(path, m, const {
       'audio',
@@ -610,7 +647,9 @@ final class _Reader {
       'gainDb',
       'startFrame',
       'endFrame',
-      'loop'
+      'loop',
+      'id',
+      'attackFrame'
     });
     final buffer = audio(string(m, 'audio', path), '$path.audio');
     SampleLoop? loop;
@@ -646,6 +685,8 @@ final class _Reader {
               startFrame: integer(m, 'startFrame', path, 0),
               endFrame: optInt(m, 'endFrame', path),
               loop: loop,
+              id: optString(m, 'id', path),
+              attackFrame: optInt(m, 'attackFrame', path),
             ));
   }
 
@@ -664,6 +705,7 @@ final class _Reader {
       'triggerMode',
       'roundRobinMode',
       'chokeGroup',
+      'roundRobinKey',
       'samples'
     });
     final raw = list(m, 'samples', path);
@@ -693,6 +735,7 @@ final class _Reader {
               roundRobinMode: enumValue(m, 'roundRobinMode', path,
                   RoundRobinMode.values, RoundRobinMode.cycle),
               chokeGroup: optInt(m, 'chokeGroup', path),
+              roundRobinKey: optString(m, 'roundRobinKey', path),
             ));
   }
 
@@ -757,8 +800,15 @@ final class _Reader {
     for (var i = 0; i < rawTracks.length; i++) {
       final tp = '$sp.tracks[$i]';
       final t = item(rawTracks[i], tp);
-      allowKeys(tp, t,
-          const {'name', 'instrument', 'gainDb', 'pan', 'muted', 'events'});
+      allowKeys(tp, t, const {
+        'name',
+        'instrument',
+        'gainDb',
+        'pan',
+        'muted',
+        'humanize',
+        'events'
+      });
       final ref = t['instrument'];
       Instrument inst;
       if (ref is num) {
@@ -788,7 +838,9 @@ final class _Reader {
           'startBeat',
           'durationBeats',
           'velocity',
-          'detuneCents'
+          'detuneCents',
+          'gainDb',
+          'humanize'
         });
         final ev = NoteEvent(
           note: integer(e, 'note', ep),
@@ -796,6 +848,8 @@ final class _Reader {
           durationBeats: number(e, 'durationBeats', ep, double.nan),
           velocity: integer(e, 'velocity', ep, 100),
           detuneCents: number(e, 'detuneCents', ep, 0),
+          gainDb: db(e, 'gainDb', ep),
+          humanize: humanize(e, ep),
         );
         if (e['startBeat'] == null) fail('$ep.startBeat', 'missing');
         if (e['durationBeats'] == null) fail('$ep.durationBeats', 'missing');
@@ -811,6 +865,7 @@ final class _Reader {
                 gainDb: db(t, 'gainDb', tp),
                 pan: number(t, 'pan', tp, 0),
                 muted: boolean(t, 'muted', tp, false),
+                humanize: humanize(t, tp),
               )));
     }
     return build(
